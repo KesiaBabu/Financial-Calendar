@@ -26,3 +26,10 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local databases / test artefacts
+*.db
+*.sqlite3
+.pytest_cache/
+coverage/
+

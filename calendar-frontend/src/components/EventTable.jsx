@@ -1,236 +1,119 @@
 // src/EventTable.jsx
-import React, { useEffect, useState } from "react";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Paper,
-  Typography,
-  Box,
-  Stack,
-  CircularProgress,
-  Alert,
-  useTheme,
-} from "@mui/material";
+import React, { useContext, useMemo, useState } from 'react';
+import { Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, Typography, Box, Stack, CircularProgress, useTheme } from '@mui/material';
+import { useApi } from '../hooks/useApi';
+import { AppContext } from '../AppContext';
+import { calendarTz } from '../utils/format';
+import { DataBanner, DataFooter, StatusBadge } from './StatusBadge';
+import { symbolHref } from '../utils/hashRoute';
 
-const unavailableCategories = {
-  Economic: "Economic event data is not currently available.",
-  Dividends: "Dividend event data is not currently available.",
-};
+const IMPACTS = ['High', 'Medium', 'Low'];
 
 export default function EventTable({ selectedDate, category }) {
-  const [columns, setColumns] = useState([]);
-  const [events, setEvents] = useState([]);
-  const [loading, setLoading] = useState(false);
   const theme = useTheme();
+  const { tz } = useContext(AppContext);
+  const [impact, setImpact] = useState({ High: true, Medium: true, Low: true });
+  const [ccy, setCcy] = useState('');
+  const [text, setText] = useState('');
 
-  // ✅ Format date to YYYY-MM-DD safely
-  const formatDateToISO = (dateString) => {
-    const d = new Date(dateString);
-    if (isNaN(d)) return "";
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
-      2,
-      "0"
-    )}-${String(d.getDate()).padStart(2, "0")}`;
-  };
+  const path = selectedDate && category ? `/events?day=${encodeURIComponent(selectedDate)}&category=${encodeURIComponent(category)}&tz=${encodeURIComponent(calendarTz(tz))}` : null;
+  const { data, loading, error, refresh, updatedAt } = useApi(path, { interval: 300000 });
+  const columns = useMemo(() => data?.columns || [], [data]);
+  const all = useMemo(() => data?.data || [], [data]);
+  const meta = data?.meta?.[category];
+  const env = data && meta ? { status: meta.status, source: meta.source, reason: meta.reason, fetched_at: data.fetched_at || new Date().toISOString(), offline: data.offline } : null;
 
-  // ✅ Fetch data from FastAPI backend
-  useEffect(() => {
-    if (!selectedDate || !category) {
-      setColumns([]);
-      setEvents([]);
-      return;
-    }
+  const currencies = useMemo(() => [...new Set(all.map((r) => r.country).filter(Boolean))].sort(), [all]);
+  const events = useMemo(() => all.filter((r) => {
+    if (category === 'Economic' && r.impact && IMPACTS.includes(r.impact) && !impact[r.impact]) return false;
+    if (ccy && r.country !== ccy) return false;
+    if (text) { const t = text.toLowerCase(); return Object.values(r).some((v) => typeof v === 'string' && v.toLowerCase().includes(t)); }
+    return true;
+  }), [all, impact, ccy, text, category]);
 
-    if (unavailableCategories[category]) {
-      setColumns([]);
-      setEvents([]);
-      return;
-    }
+  if (!selectedDate || !category) {
+    return <Typography variant="body2" sx={{ mt: 3, textAlign: 'center', color: 'text.secondary', fontStyle: 'italic' }}>Select a category to view events</Typography>;
+  }
+  if (loading) return <Box sx={{ mt: 4, display: 'flex', justifyContent: 'center' }}><CircularProgress /></Box>;
+  if (error && !data) {
+    return <div className="empty" role="alert">Couldn’t load {category} events. <button className="btn" onClick={refresh}>Retry</button></div>;
+  }
 
-    async function fetchEvents() {
-      setLoading(true);
-      try {
-        // const formattedDate = selectedDate.toISOString().slice(0, 10);
-        const formattedDate = formatDateToISO(selectedDate);
-        const url = `${import.meta.env.VITE_API_URL}/events?day=${encodeURIComponent(formattedDate)}&category=${encodeURIComponent(category)}`;
-        const res = await fetch(url);
-        const data = await res.json();
-
-        setColumns(data.columns || []);
-        setEvents(data.data || []);
-      } catch (err) {
-        console.error("Error fetching events:", err);
-        setColumns([]);
-        setEvents([]);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    fetchEvents();
-  }, [selectedDate, category]);
-
-  // ✅ Loading state
-  if (loading)
-    return (
-      <Box sx={{ mt: 4, display: "flex", justifyContent: "center" }}>
-        <CircularProgress />
-      </Box>
-    );
-
-  // ✅ Empty state
-  if (category && unavailableCategories[category])
-    return (
-      <Alert severity="info" sx={{ mt: 3, borderRadius: 2 }}>
-        {unavailableCategories[category]}
-      </Alert>
-    );
-
-  if (!events.length)
-    return (
-      <Typography
-        variant="body2"
-        sx={{
-          mt: 3,
-          textAlign: "center",
-          color: "text.secondary",
-          fontStyle: "italic",
-        }}
-      >
-        {category
-          ? `No ${category} data available for ${selectedDate}`
-          : `Select a category to view events`}
-      </Typography>
-    );
-
-  // ✅ Key mapping helper (handles backend key names cleanly)
+  // header → backend key  ("Estimate EPS" → estimate_eps)
   const getValue = (row, header) => {
-    const key = header
-      .toLowerCase()
-      .replace(/\s+/g, "_")
-      .replace(/[^\w_]/g, "");
-    return row[key] || "-";
+    const key = header.toLowerCase().replace(/\s+/g, '_').replace(/[^\w_]/g, '');
+    return row[key] || '-';
   };
-
-  // ✅ Special rendering for flags and emojis
   const renderCell = (header, value, row) => {
-    if (header === "Flag" || header === "Country") {
+    if (header === 'Flag' || header === 'Country') {
       return (
         <Stack direction="row" spacing={1} alignItems="center">
-          <span style={{ fontSize: "1.4rem" }}>{row.flag || "🏳️"}</span>
-          <Typography variant="body2" sx={{ fontWeight: 500 }}>
-            {row.country || ""}
-          </Typography>
+          <span style={{ fontSize: '1.3rem' }}>{row.flag || '🏳️'}</span>
+          <Typography variant="body2" sx={{ fontWeight: 500 }}>{row.country || ''}</Typography>
         </Stack>
       );
     }
+    if (header === 'Impact') return value === '-' ? value : <span className={`chip imp-${row.impact}`}>{row.impact}</span>;
+    if ((header === 'Symbol' || header === 'Company') && row.symbol && category !== 'Economic') {
+      return <a href={symbolHref(row.symbol)} style={{ color: 'var(--blue)', fontWeight: header === 'Symbol' ? 700 : 500 }}>{value}</a>;
+    }
     return value;
   };
+  const colorFor = (header, row) => {
+    const h = header.toLowerCase();
+    if (h.includes('actual') && category === 'Earnings') return theme.palette.success.main;
+    if (h.includes('estimate')) return theme.palette.warning.main;
+    if (h.includes('surprise')) { const s = String(row.surprise || ''); return s.startsWith('-') ? theme.palette.error.main : s ? theme.palette.success.main : 'inherit'; }
+    return 'inherit';
+  };
 
-  // ✅ Table UI
   return (
-    <Box sx={{ mt: 4, overflowX: "auto" }}>
-      <Typography
-        variant="h6"
-        gutterBottom
-        sx={{
-          fontWeight: 600,
-          color: "primary.main",
-          borderBottom: `2px solid ${theme.palette.primary.main}`,
-          display: "inline-block",
-          mb: 2,
-          pb: 0.5,
-        }}
-      >
-        {category} Data — {selectedDate}
-      </Typography>
+    <Box sx={{ mt: 2 }}>
+      <Stack direction="row" alignItems="center" spacing={1.5} flexWrap="wrap" sx={{ mb: 1.5 }}>
+        <Typography variant="h6" sx={{ fontWeight: 700, color: 'primary.main', borderBottom: `2px solid ${theme.palette.primary.main}`, display: 'inline-block', pb: 0.3 }}>
+          {category} Data — {selectedDate}
+        </Typography>
+        {env && <StatusBadge status={env.status} source={env.source} reason={env.reason} fetchedAt={env.fetched_at} />}
+        <span style={{ flex: 1 }} />
+        {category === 'Economic' && <div className="tabs" role="group" aria-label="Impact filter">{IMPACTS.map((k) => <button key={k} className={`tab ${impact[k] ? 'on' : ''}`} aria-pressed={impact[k]} onClick={() => setImpact((s) => ({ ...s, [k]: !s[k] }))}>{k}</button>)}</div>}
+        {currencies.length > 1 && <select className="input" aria-label="Filter by country" value={ccy} onChange={(e) => setCcy(e.target.value)}><option value="">All countries</option>{currencies.map((c) => <option key={c}>{c}</option>)}</select>}
+        <input className="input" placeholder="Filter…" aria-label="Filter events" value={text} onChange={(e) => setText(e.target.value)} style={{ width: 130 }} maxLength={40} />
+      </Stack>
 
-      <TableContainer
-        component={Paper}
-        sx={{
-          borderRadius: 2,
-          boxShadow: 2,
-          overflow: "auto",
-          "&::-webkit-scrollbar": { height: 8 },
-          "&::-webkit-scrollbar-thumb": {
-            backgroundColor: theme.palette.mode === "dark" ? "#555" : "#ccc",
-            borderRadius: 10,
-          },
-        }}
-      >
-        <Table stickyHeader size="small" sx={{ minWidth: 800 }}>
-          {/* ✅ Table Header */}
-          <TableHead>
-            <TableRow
-              sx={{
-                backgroundColor:
-                  theme.palette.mode === "dark"
-                    ? theme.palette.grey[900]
-                    : theme.palette.grey[200],
-              }}
-            >
-              {columns.map((header) => (
-                <TableCell
-                  key={header}
-                  sx={{
-                    fontWeight: 700,
-                    color: theme.palette.text.primary,
-                    borderBottom: `2px solid ${theme.palette.divider}`,
-                    whiteSpace: "nowrap",
-                    fontSize: "0.9rem",
-                  }}
-                >
-                  {header}
-                </TableCell>
-              ))}
-            </TableRow>
-          </TableHead>
-
-          {/* ✅ Table Body */}
-          <TableBody>
-            {events.map((row, idx) => (
-              <TableRow
-                key={idx}
-                hover
-                sx={{
-                  backgroundColor:
-                    idx % 2 === 0
-                      ? theme.palette.action.hover
-                      : "transparent",
-                  "&:hover": {
-                    backgroundColor: theme.palette.action.selected,
-                  },
-                }}
-              >
-                {columns.map((header) => (
-                  <TableCell
-                    key={header}
-                    sx={{
-                      fontWeight: 500,
-                      whiteSpace: "nowrap",
-                      color:
-                        header.toLowerCase().includes("actual") &&
-                        category === "Earnings"
-                          ? theme.palette.success.main
-                          : header.toLowerCase().includes("estimate")
-                          ? theme.palette.warning.main
-                          : header.toLowerCase().includes("surprise")
-                          ? theme.palette.error.main
-                          : "inherit",
-                    }}
-                  >
-                    {renderCell(header, getValue(row, header), row)}
-                  </TableCell>
+      <Paper sx={{ borderRadius: 2, overflow: 'hidden', border: '1px solid var(--line)', bgcolor: 'var(--panel)' }} elevation={0}>
+        <DataBanner env={env} />
+        {!events.length ? (
+          <Typography variant="body2" sx={{ p: 3, textAlign: 'center', color: 'text.secondary', fontStyle: 'italic' }}>
+            {all.length ? 'No events match the current filters.' : `No ${category} data available for ${selectedDate}`}
+          </Typography>
+        ) : (
+          <TableContainer sx={{ maxHeight: 560 }}>
+            <Table stickyHeader size="small" sx={{ minWidth: 800 }}>
+              <TableHead>
+                <TableRow>
+                  {columns.map((header) => (
+                    <TableCell key={header} sx={{ fontWeight: 700, whiteSpace: 'nowrap', fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '.05em', bgcolor: 'var(--panel2)', borderBottom: '1px solid var(--line)' }}>{header}</TableCell>
+                  ))}
+                  <TableCell sx={{ fontWeight: 700, fontSize: '0.78rem', bgcolor: 'var(--panel2)', borderBottom: '1px solid var(--line)' }}>STATUS</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {events.map((row, idx) => (
+                  <TableRow key={idx} hover sx={{ '&:hover': { backgroundColor: 'var(--panel2)' } }}>
+                    {columns.map((header) => (
+                      <TableCell key={header} className={['Time', 'Actual', 'Forecast', 'Prior', 'Estimate EPS', 'Actual EPS', 'Surprise'].includes(header) ? 'mono' : ''} sx={{ fontWeight: 500, whiteSpace: 'nowrap', borderBottom: '1px solid var(--line)', color: colorFor(header, row) }}>
+                        {renderCell(header, getValue(row, header), row)}
+                      </TableCell>
+                    ))}
+                    <TableCell sx={{ borderBottom: '1px solid var(--line)' }}><StatusBadge status={row.status} source={row.source} asOf={row.as_of} reason={row.reason} /></TableCell>
+                  </TableRow>
                 ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </TableContainer>
+              </TableBody>
+            </Table>
+          </TableContainer>
+        )}
+        {env && <DataFooter env={env} updatedAt={updatedAt} />}
+      </Paper>
     </Box>
   );
 }
